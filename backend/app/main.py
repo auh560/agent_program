@@ -1,10 +1,11 @@
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .config import OUTPUTS_DIR, get_settings
@@ -17,8 +18,13 @@ from .errors import (
     unhandled_exception_handler,
 )
 from .llm_client import ConfigError, LLMAPIError, LLMResponseError
-from .models import FlowchartCreateRequest, FlowchartResponse, FlowchartStatus
-from .pipeline import UnsupportedOutputFormatError, generate_flowchart_from_text
+from .models import FlowchartCreateRequest, FlowchartResponse, FlowchartStatus, OutputFormat
+from .image_parser_agent import InvalidFlowchartImageError, MAX_IMAGE_BYTES
+from .pipeline import (
+    UnsupportedOutputFormatError,
+    generate_flowchart_from_image,
+    generate_flowchart_from_text,
+)
 from .storage import list_flowchart_metadata, load_flowchart_metadata
 
 
@@ -86,6 +92,46 @@ def create_flowchart(request: FlowchartCreateRequest) -> FlowchartResponse:
             502,
             "FLOWCHART_VALIDATION_ERROR",
             "model output failed flowchart validation",
+            normalize_validation_errors(exc.errors()),
+        ) from exc
+    except ValueError as exc:
+        raise APIError(400, "INVALID_REQUEST", str(exc)) from exc
+
+
+@app.post("/flowcharts/from-image")
+# 接收清晰流程图图片，保留原图结构和布局并生成可编辑文件。
+async def create_flowchart_from_image(
+    image: UploadFile = File(...),
+    output_format: OutputFormat = Form(OutputFormat.DRAWIO),
+) -> FlowchartResponse:
+    if image.content_type not in {"image/png", "image/jpeg"}:
+        raise APIError(400, "UNSUPPORTED_IMAGE_TYPE", "only PNG and JPEG images are supported")
+
+    image_bytes = await image.read(MAX_IMAGE_BYTES + 1)
+    await image.close()
+
+    try:
+        status = await run_in_threadpool(
+            generate_flowchart_from_image,
+            image_bytes,
+            output_format,
+        )
+        return build_flowchart_response(status)
+    except InvalidFlowchartImageError as exc:
+        raise APIError(400, "INVALID_FLOWCHART_IMAGE", str(exc)) from exc
+    except UnsupportedOutputFormatError as exc:
+        raise APIError(400, "UNSUPPORTED_OUTPUT_FORMAT", str(exc)) from exc
+    except ConfigError as exc:
+        raise APIError(500, "CONFIGURATION_ERROR", str(exc)) from exc
+    except LLMAPIError as exc:
+        raise APIError(502, "VISION_API_ERROR", str(exc)) from exc
+    except LLMResponseError as exc:
+        raise APIError(502, "VISION_RESPONSE_ERROR", str(exc)) from exc
+    except ValidationError as exc:
+        raise APIError(
+            502,
+            "FLOWCHART_VALIDATION_ERROR",
+            "vision model output failed flowchart validation",
             normalize_validation_errors(exc.errors()),
         ) from exc
     except ValueError as exc:

@@ -8,7 +8,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from .config import OUTPUTS_DIR
-from .models import FlowchartStatus, OutputFormat
+from .models import FlowchartSpec, FlowchartStatus, LayoutedFlowchart, OutputFormat
 
 
 logger = logging.getLogger(__name__)
@@ -24,6 +24,26 @@ def create_flowchart_output_dir(flowchart_id: str) -> Path:
     output_dir = OUTPUTS_DIR / flowchart_id
     output_dir.mkdir(parents=True, exist_ok=True)
     return output_dir
+
+
+# 通过临时文件原子写入 JSON，避免中途中断留下不完整内容。
+def write_json_file(path: Path, data: Any) -> None:
+    temporary_path = path.with_suffix(f"{path.suffix}.tmp")
+    temporary_path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    temporary_path.replace(path)
+
+
+# 保存校验后的逻辑结构和带坐标的布局结果，供质量分析使用。
+def save_flowchart_artifacts(
+    output_dir: Path,
+    spec: FlowchartSpec,
+    layouted: LayoutedFlowchart,
+) -> None:
+    write_json_file(output_dir / "spec.json", spec.model_dump(mode="json"))
+    write_json_file(output_dir / "layout.json", layouted.model_dump(mode="json"))
 
 
 # 保存流程图生成结果的元数据。
@@ -46,11 +66,7 @@ def save_flowchart_metadata(
         edges_count=edges_count,
     )
 
-    metadata_path = file_path.parent / "metadata.json"
-    metadata_path.write_text(
-        json.dumps(status.model_dump(), ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    write_json_file(file_path.parent / "metadata.json", status.model_dump(mode="json"))
 
     return status
 

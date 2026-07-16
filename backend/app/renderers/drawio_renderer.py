@@ -1,7 +1,7 @@
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from ..models import FlowchartNodeType, LayoutNode, LayoutedFlowchart
+from ..models import FlowchartNodeType, LayoutNode, LayoutPoint, LayoutedFlowchart
 
 
 NODE_STYLES = {
@@ -28,6 +28,23 @@ EDGE_STYLE = (
     "jettySize=auto;html=1;endArrow=block;endFill=1;"
     "strokeColor=#666666;fontSize=12;"
 )
+
+
+# 在节点类型默认样式上覆盖图片识别到的可选颜色。
+def build_node_style(node: LayoutNode) -> str:
+    style = NODE_STYLES[node.type]
+    if node.fill_color:
+        style += f"fillColor={node.fill_color};"
+    if node.stroke_color:
+        style += f"strokeColor={node.stroke_color};"
+    return style
+
+
+# 在默认连线样式上覆盖图片识别到的可选线条颜色。
+def build_edge_style(stroke_color: str | None) -> str:
+    if stroke_color:
+        return EDGE_STYLE + f"strokeColor={stroke_color};"
+    return EDGE_STYLE
 
 
 # 创建 draw.io XML 中的 mxCell 元素。
@@ -67,6 +84,7 @@ def add_geometry(
     width: float | None = None,
     height: float | None = None,
     relative: bool = False,
+    points: list[LayoutPoint] | None = None,
 ) -> None:
     attributes: dict[str, str] = {"as": "geometry"}
     if relative:
@@ -80,7 +98,15 @@ def add_geometry(
     if height is not None:
         attributes["height"] = str(round(height, 2))
 
-    ET.SubElement(cell, "mxGeometry", attributes)
+    geometry = ET.SubElement(cell, "mxGeometry", attributes)
+    if points:
+        points_array = ET.SubElement(geometry, "Array", {"as": "points"})
+        for point in points:
+            ET.SubElement(
+                points_array,
+                "mxPoint",
+                {"x": str(round(point.x, 2)), "y": str(round(point.y, 2))},
+            )
 
 
 # 将一个布局节点写入 draw.io XML。
@@ -89,7 +115,7 @@ def add_node(parent: ET.Element, node: LayoutNode) -> None:
         parent=parent,
         cell_id=node.id,
         value=node.text,
-        style=NODE_STYLES[node.type],
+        style=build_node_style(node),
         vertex=True,
     )
     add_geometry(
@@ -108,17 +134,19 @@ def add_edge(
     source: str,
     target: str,
     label: str | None = None,
+    points: list[LayoutPoint] | None = None,
+    stroke_color: str | None = None,
 ) -> None:
     cell = make_cell(
         parent=parent,
         cell_id=edge_id,
         value=label or "",
-        style=EDGE_STYLE,
+        style=build_edge_style(stroke_color),
         edge=True,
         source=source,
         target=target,
     )
-    add_geometry(cell, relative=True)
+    add_geometry(cell, relative=True, points=points)
 
 
 # 构建完整的 draw.io XML 文档。
@@ -167,6 +195,8 @@ def build_drawio_xml(flowchart: LayoutedFlowchart) -> ET.ElementTree:
             source=edge.source,
             target=edge.target,
             label=edge.label,
+            points=edge.points,
+            stroke_color=edge.stroke_color,
         )
 
     return ET.ElementTree(mxfile)

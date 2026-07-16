@@ -18,10 +18,10 @@ class Role(StrEnum):
 @dataclass(frozen=True)
 class ChatMessage:
     role: Role
-    content: str
+    content: str | list[dict[str, Any]]
 
     # 转成 OpenAI-compatible API 需要的消息字典格式。
-    def to_dict(self) -> dict[str, str]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "role": self.role.value,
             "content": self.content,
@@ -53,6 +53,7 @@ def call_llm(
     messages: list[ChatMessage],
     temperature: float | None = None,
     max_tokens: int | None = None,
+    model: str | None = None,
 ) -> LLMResult:
     settings = get_settings()
 
@@ -61,7 +62,7 @@ def call_llm(
 
     # 未传入 temperature/max_tokens 时，使用项目默认配置。
     request_body = {
-        "model": settings.openai_model,
+        "model": model or settings.openai_model,
         "messages": [message.to_dict() for message in messages],
         "temperature": settings.temperature if temperature is None else temperature,
         "max_tokens": settings.max_tokens if max_tokens is None else max_tokens,

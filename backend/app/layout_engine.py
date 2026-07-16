@@ -1,6 +1,6 @@
 from collections import defaultdict, deque
 
-from .models import FlowchartSpec, LayoutEdge, LayoutNode, LayoutedFlowchart
+from .models import FlowchartSpec, LayoutEdge, LayoutNode, LayoutPoint, LayoutedFlowchart
 
 
 HORIZONTAL_SPACING = 240
@@ -9,6 +9,9 @@ DEFAULT_NODE_WIDTH = 170
 DEFAULT_NODE_HEIGHT = 72
 CANVAS_CENTER_X = 400
 CANVAS_TOP_Y = 80
+EDGE_LANE_MARGIN = 80
+EDGE_LANE_SPACING = 50
+EDGE_VERTICAL_CLEARANCE = 28
 
 
 # 构建邻接表和入度表，用于后续计算节点层级。
@@ -60,8 +63,12 @@ def group_nodes_by_layer(spec: FlowchartSpec, layers: dict[str, int]) -> dict[in
 
 
 # 根据层级和同层顺序计算每个节点的画布坐标。
-def calculate_positions(spec: FlowchartSpec) -> dict[str, tuple[float, float]]:
-    layers = calculate_node_layers(spec)
+def calculate_positions(
+    spec: FlowchartSpec,
+    layers: dict[str, int] | None = None,
+) -> dict[str, tuple[float, float]]:
+    if layers is None:
+        layers = calculate_node_layers(spec)
     grouped_nodes = group_nodes_by_layer(spec, layers)
 
     positions: dict[str, tuple[float, float]] = {}
@@ -77,9 +84,70 @@ def calculate_positions(spec: FlowchartSpec) -> dict[str, tuple[float, float]]:
     return positions
 
 
+# 为跨越多层的连线分配画布外侧通道，避免穿过中间节点。
+def calculate_edge_waypoints(
+    spec: FlowchartSpec,
+    layout_nodes: list[LayoutNode],
+    layers: dict[str, int],
+) -> dict[tuple[str, str], list[LayoutPoint]]:
+    node_by_id = {node.id: node for node in layout_nodes}
+    left_boundary = min(node.x for node in layout_nodes)
+    right_boundary = max(node.x + node.width for node in layout_nodes)
+    left_lane_count = 0
+    right_lane_count = 0
+    target_lane_usage: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    waypoints: dict[tuple[str, str], list[LayoutPoint]] = {}
+
+    for edge in spec.edges:
+        layer_span = layers[edge.target] - layers[edge.source]
+        if layer_span <= 1:
+            waypoints[(edge.source, edge.target)] = []
+            continue
+
+        source = node_by_id[edge.source]
+        target = node_by_id[edge.target]
+        source_center_x = source.x + source.width / 2
+        target_center_x = target.x + target.width / 2
+
+        # 同一目标的长连线优先左右分流，数量相同时选择源节点所在一侧。
+        target_usage = target_lane_usage[edge.target]
+        if target_usage[0] != target_usage[1]:
+            use_left_lane = target_usage[0] < target_usage[1]
+        elif source_center_x != target_center_x:
+            use_left_lane = source_center_x < target_center_x
+        else:
+            use_left_lane = left_lane_count <= right_lane_count
+
+        if use_left_lane:
+            lane_x = left_boundary - EDGE_LANE_MARGIN - left_lane_count * EDGE_LANE_SPACING
+            left_lane_count += 1
+            target_usage[0] += 1
+        else:
+            lane_x = right_boundary + EDGE_LANE_MARGIN + right_lane_count * EDGE_LANE_SPACING
+            right_lane_count += 1
+            target_usage[1] += 1
+
+        source_exit_y = source.y + source.height + EDGE_VERTICAL_CLEARANCE
+        target_entry_y = target.y + target.height / 2
+        target_entry_x = (
+            target.x - EDGE_VERTICAL_CLEARANCE
+            if use_left_lane
+            else target.x + target.width + EDGE_VERTICAL_CLEARANCE
+        )
+        waypoints[(edge.source, edge.target)] = [
+            LayoutPoint(x=source_center_x, y=source_exit_y),
+            LayoutPoint(x=lane_x, y=source_exit_y),
+            LayoutPoint(x=lane_x, y=target_entry_y),
+            LayoutPoint(x=target_entry_x, y=target_entry_y),
+        ]
+
+    return waypoints
+
+
 # 将逻辑流程图转换成带坐标的布局流程图。
 def layout_flowchart(spec: FlowchartSpec) -> LayoutedFlowchart:
-    positions = calculate_positions(spec)
+    layers = calculate_node_layers(spec)
+    positions = calculate_positions(spec, layers)
 
     layout_nodes = [
         LayoutNode(
@@ -93,11 +161,13 @@ def layout_flowchart(spec: FlowchartSpec) -> LayoutedFlowchart:
         )
         for node in spec.nodes
     ]
+    edge_waypoints = calculate_edge_waypoints(spec, layout_nodes, layers)
     layout_edges = [
         LayoutEdge(
             source=edge.source,
             target=edge.target,
             label=edge.label,
+            points=edge_waypoints[(edge.source, edge.target)],
         )
         for edge in spec.edges
     ]

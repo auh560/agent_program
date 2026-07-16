@@ -98,18 +98,71 @@ class LayoutNode(BaseModel):
     y: float
     width: float = 160
     height: float = 70
+    fill_color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+    stroke_color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+
+
+class LayoutPoint(BaseModel):
+    x: float
+    y: float
 
 
 class LayoutEdge(BaseModel):
     source: str
     target: str
     label: str | None = None
+    points: list[LayoutPoint] = Field(default_factory=list)
+    stroke_color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
 
 
 class LayoutedFlowchart(BaseModel):
     title: str
     nodes: list[LayoutNode]
     edges: list[LayoutEdge]
+
+
+class DetectedFlowchartNode(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    type: FlowchartNodeType
+    text: str = Field(min_length=1, max_length=120)
+    x: float = Field(ge=0, le=2000)
+    y: float = Field(ge=0, le=2000)
+    width: float = Field(gt=0, le=2000)
+    height: float = Field(gt=0, le=2000)
+    fill_color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+    stroke_color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+
+
+class DetectedFlowchartEdge(BaseModel):
+    source: str = Field(min_length=1, max_length=64)
+    target: str = Field(min_length=1, max_length=64)
+    label: str | None = Field(default=None, max_length=40)
+    points: list[LayoutPoint] = Field(default_factory=list)
+    stroke_color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+
+
+class DetectedFlowchart(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    canvas_width: float = Field(gt=0, le=2000)
+    canvas_height: float = Field(gt=0, le=2000)
+    nodes: list[DetectedFlowchartNode] = Field(min_length=1)
+    edges: list[DetectedFlowchartEdge] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    # 校验图片识别结果中的节点 id 和连线引用，禁止模型生成悬空连线。
+    def validate_graph_references(self) -> "DetectedFlowchart":
+        node_ids = [node.id for node in self.nodes]
+        if len(node_ids) != len(set(node_ids)):
+            raise ValueError("detected flowchart contains duplicated node ids")
+
+        existing_node_ids = set(node_ids)
+        for edge in self.edges:
+            if edge.source not in existing_node_ids or edge.target not in existing_node_ids:
+                raise ValueError("detected edge references a missing node")
+            if edge.source == edge.target:
+                raise ValueError("detected self loop is not allowed")
+
+        return self
 
 
 class FlowchartCreateRequest(BaseModel):

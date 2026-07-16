@@ -6,6 +6,7 @@ import {
   Clock3,
   FileOutput,
   GitBranch,
+  ImageUp,
   Menu,
   PanelLeftClose,
   Plus,
@@ -13,9 +14,12 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
-import { createFlowchart, getDownloadUrl, listFlowcharts } from './api'
-import type { Flowchart } from './types'
+import { createFlowchart, createFlowchartFromImage, getDownloadUrl, listFlowcharts } from './api'
+import type { Flowchart, OutputFormat } from './types'
 import './App.css'
+
+
+type InputMode = 'text' | 'image'
 
 
 // 将 ISO 时间转换成适合历史列表展示的本地时间。
@@ -29,8 +33,18 @@ function formatCreatedAt(value: string): string {
 }
 
 
+// 将输出格式转换成面向用户的名称。
+function formatOutputName(value: OutputFormat): string {
+  return value === 'pptx' ? 'PowerPoint' : 'draw.io'
+}
+
+
 function App() {
   const [description, setDescription] = useState('')
+  const [inputMode, setInputMode] = useState<InputMode>('text')
+  const [imageFile, setImageFile] = useState<File | null>(null)
+  const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null)
+  const [outputFormat, setOutputFormat] = useState<OutputFormat>('drawio')
   const [history, setHistory] = useState<Flowchart[]>([])
   const [selectedFlowchart, setSelectedFlowchart] = useState<Flowchart | null>(null)
   const [isHistoryLoading, setIsHistoryLoading] = useState(true)
@@ -42,6 +56,18 @@ function App() {
   useEffect(() => {
     void loadHistory()
   }, [])
+
+  // 为本地图片创建预览地址，并在图片更换时释放旧地址。
+  useEffect(() => {
+    if (!imageFile) {
+      setImagePreviewUrl(null)
+      return
+    }
+
+    const previewUrl = URL.createObjectURL(imageFile)
+    setImagePreviewUrl(previewUrl)
+    return () => URL.revokeObjectURL(previewUrl)
+  }, [imageFile])
 
   // 重新读取历史记录，并处理后端暂未启动的情况。
   async function loadHistory() {
@@ -60,18 +86,23 @@ function App() {
   // 提交用户描述，等待 Workflow Agent 生成可编辑流程图。
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!description.trim() || isGenerating) return
+    if (isGenerating) return
+    if (inputMode === 'text' && !description.trim()) return
+    if (inputMode === 'image' && !imageFile) return
 
     setIsGenerating(true)
     setError(null)
     try {
-      const flowchart = await createFlowchart(description.trim(), 'drawio')
+      const flowchart = inputMode === 'text'
+        ? await createFlowchart(description.trim(), outputFormat)
+        : await createFlowchartFromImage(imageFile!, outputFormat)
       setSelectedFlowchart(flowchart)
       setHistory((current) => [
         flowchart,
         ...current.filter((item) => item.flowchart_id !== flowchart.flowchart_id),
       ])
       setDescription('')
+      setImageFile(null)
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : '流程图生成失败')
     } finally {
@@ -79,10 +110,27 @@ function App() {
     }
   }
 
+  // 校验用户选择的图片类型和大小，再进入本地预览状态。
+  function handleImageChange(file: File | null) {
+    if (!file) return
+    if (!['image/png', 'image/jpeg'].includes(file.type)) {
+      setError('只支持 PNG、JPG 和 JPEG 图片')
+      return
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setError('图片大小不能超过 10 MB')
+      return
+    }
+
+    setImageFile(file)
+    setError(null)
+  }
+
   // 清空当前结果和输入，开始一次新的生成任务。
   function startNewFlowchart() {
     setSelectedFlowchart(null)
     setDescription('')
+    setImageFile(null)
     setError(null)
     setIsSidebarOpen(false)
   }
@@ -179,7 +227,7 @@ function App() {
           </button>
           <div>
             <strong>{selectedFlowchart?.title ?? '创建流程图'}</strong>
-            <span>{selectedFlowchart ? '已生成可编辑文件' : '文字转 draw.io'}</span>
+            <span>{selectedFlowchart ? '已生成可编辑文件' : '文字或图片转 draw.io / PPTX'}</span>
           </div>
           <span className="workflow-label">
             <Sparkles size={14} />
@@ -196,19 +244,19 @@ function App() {
                 <h1>{selectedFlowchart.title}</h1>
                 <p className="result-summary">
                   共 {selectedFlowchart.nodes_count} 个节点、{selectedFlowchart.edges_count} 条连线，
-                  已生成可继续编辑的 draw.io 文件。
+                  已生成可继续编辑的 {formatOutputName(selectedFlowchart.output_format)} 文件。
                 </p>
                 <a className="download-button" href={getDownloadUrl(selectedFlowchart.download_url)}>
                   <ArrowDownToLine size={17} />
-                  下载 draw.io 文件
+                  下载 {formatOutputName(selectedFlowchart.output_format)} 文件
                 </a>
               </article>
             ) : (
               <div className="empty-state">
                 <div className="empty-state__icon"><GitBranch size={30} /></div>
                 <p className="eyebrow">Flowchart Agent</p>
-                <h1>描述流程，生成可编辑流程图</h1>
-                <p>Agent 会依次理解业务步骤、提取节点与连线、完成布局，并导出 draw.io 文件。</p>
+                <h1>描述或上传流程，生成可编辑流程图</h1>
+                <p>Agent 会识别节点、文字与连线，保留流程结构，并导出 draw.io 或 PPTX 文件。</p>
                 <div className="workflow-steps" aria-label="生成工作流">
                   <span>理解描述</span><i />
                   <span>结构化</span><i />
@@ -231,25 +279,83 @@ function App() {
 
         <div className="composer-wrap">
           <form className="composer" onSubmit={handleSubmit}>
-            <textarea
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="描述一个流程，例如：用户提交退款申请，客服审核后..."
-              rows={4}
-              maxLength={4000}
-              aria-label="流程描述"
-            />
+            <div className="input-mode-control" aria-label="输入方式">
+              <button
+                className={inputMode === 'text' ? 'input-mode-control__active' : ''}
+                type="button"
+                onClick={() => setInputMode('text')}
+              >
+                文字描述
+              </button>
+              <button
+                className={inputMode === 'image' ? 'input-mode-control__active' : ''}
+                type="button"
+                onClick={() => setInputMode('image')}
+              >
+                图片识别
+              </button>
+            </div>
+
+            {inputMode === 'text' ? (
+              <textarea
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="描述一个流程，例如：用户提交退款申请，客服审核后..."
+                rows={4}
+                maxLength={4000}
+                aria-label="流程描述"
+              />
+            ) : (
+              <label className={`image-picker ${imagePreviewUrl ? 'image-picker--selected' : ''}`}>
+                <input
+                  key={imageFile ? `${imageFile.name}-${imageFile.lastModified}` : 'empty'}
+                  type="file"
+                  accept="image/png,image/jpeg"
+                  onChange={(event) => handleImageChange(event.target.files?.[0] ?? null)}
+                />
+                {imagePreviewUrl ? (
+                  <>
+                    <img src={imagePreviewUrl} alt="待识别流程图预览" />
+                    <span>{imageFile?.name}</span>
+                    <small>点击更换图片</small>
+                  </>
+                ) : (
+                  <>
+                    <ImageUp size={24} />
+                    <span>选择一张清晰的流程图图片</span>
+                    <small>PNG / JPG，最大 10 MB</small>
+                  </>
+                )}
+              </label>
+            )}
             <div className="composer-footer">
               <div className="format-control" aria-label="输出格式">
-                <button className="format-control__active" type="button">draw.io</button>
-                <button type="button" disabled title="即将支持">PPTX</button>
+                <button
+                  className={outputFormat === 'drawio' ? 'format-control__active' : ''}
+                  type="button"
+                  aria-pressed={outputFormat === 'drawio'}
+                  onClick={() => setOutputFormat('drawio')}
+                >
+                  draw.io
+                </button>
+                <button
+                  className={outputFormat === 'pptx' ? 'format-control__active' : ''}
+                  type="button"
+                  aria-pressed={outputFormat === 'pptx'}
+                  onClick={() => setOutputFormat('pptx')}
+                >
+                  PPTX
+                </button>
               </div>
               <div className="composer-actions">
-                <span>{description.length}/4000</span>
+                <span>{inputMode === 'text' ? `${description.length}/4000` : imageFile?.name ?? '未选择图片'}</span>
                 <button
                   className="submit-button"
                   type="submit"
-                  disabled={!description.trim() || isGenerating}
+                  disabled={
+                    isGenerating
+                    || (inputMode === 'text' ? !description.trim() : !imageFile)
+                  }
                   aria-label="生成流程图"
                 >
                   {isGenerating ? <RefreshCw size={18} className="spin" /> : <ArrowUp size={18} />}
@@ -257,7 +363,11 @@ function App() {
               </div>
             </div>
           </form>
-          <p className="composer-note">生成结果可能需要人工确认，重要流程请检查节点与连线。</p>
+          <p className="composer-note">
+            {inputMode === 'image'
+              ? '第一版适合识别清晰、单页、常见形状的流程图图片。'
+              : '生成结果可能需要人工确认，重要流程请检查节点与连线。'}
+          </p>
         </div>
       </main>
     </div>

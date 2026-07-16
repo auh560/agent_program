@@ -38,6 +38,22 @@ export function createFlowchart(text: string, outputFormat: OutputFormat): Promi
 }
 
 
+// 上传清晰流程图图片，并按用户选择的格式生成可编辑文件。
+export function createFlowchartFromImage(
+  image: File,
+  outputFormat: OutputFormat,
+): Promise<Flowchart> {
+  const formData = new FormData()
+  formData.append('image', image)
+  formData.append('output_format', outputFormat)
+
+  return request<Flowchart>('/flowcharts/from-image', {
+    method: 'POST',
+    body: formData,
+  })
+}
+
+
 // 将后端返回的相对下载路径转换成浏览器可访问的完整地址。
 export function getDownloadUrl(downloadUrl: string): string {
   return `${API_BASE_URL}${downloadUrl}`

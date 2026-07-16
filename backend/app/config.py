@@ -24,6 +24,7 @@ class Settings:
     openai_api_key: str | None
     openai_base_url: str
     openai_model: str
+    openai_vision_model: str
     temperature: float
     max_tokens: int
     cors_origins: tuple[str, ...]
@@ -45,6 +46,10 @@ def get_settings() -> Settings:
         openai_api_key=os.getenv("OPENAI_API_KEY"),
         openai_base_url=os.getenv("OPENAI_BASE_URL", DEFAULT_BASE_URL).rstrip("/"),
         openai_model=os.getenv("OPENAI_MODEL", DEFAULT_MODEL),
+        openai_vision_model=os.getenv(
+            "OPENAI_VISION_MODEL",
+            os.getenv("OPENAI_MODEL", DEFAULT_MODEL),
+        ),
         temperature=float(os.getenv("OPENAI_TEMPERATURE", DEFAULT_TEMPERATURE)),
         max_tokens=int(os.getenv("OPENAI_MAX_TOKENS", DEFAULT_MAX_TOKENS)),
         cors_origins=parse_cors_origins(os.getenv("CORS_ORIGINS")),
