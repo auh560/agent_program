@@ -68,7 +68,7 @@ def call_llm(
         "max_tokens": settings.max_tokens if max_tokens is None else max_tokens,
     }
 
-    data = json.dumps(request_body).encode("utf-8")
+    data = json.dumps(request_body).encode("utf-8")#encode转化为字节数据
     request = urllib.request.Request(
         url=f"{settings.openai_base_url}/chat/completions",
         data=data,

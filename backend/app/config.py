@@ -17,7 +17,8 @@ DEFAULT_CORS_ORIGINS = (
     "http://localhost:3000",
     "http://127.0.0.1:3000",
 )
-
+# Cross-Origin Resource Sharing  CORS
+# 跨源资源共享
 
 @dataclass(frozen=True)
 class Settings:

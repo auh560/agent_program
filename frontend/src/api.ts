@@ -1,4 +1,11 @@
-import type { ErrorResponse, Flowchart, OutputFormat } from './types'
+import type {
+  Conversation,
+  ConversationExport,
+  ConversationSummary,
+  ErrorResponse,
+  Flowchart,
+  OutputFormat,
+} from './types'
 
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000'
@@ -57,4 +64,66 @@ export function createFlowchartFromImage(
 // 将后端返回的相对下载路径转换成浏览器可访问的完整地址。
 export function getDownloadUrl(downloadUrl: string): string {
   return `${API_BASE_URL}${downloadUrl}`
+}
+
+
+// 创建一个空会话；首条消息会在随后单独提交。
+export function createConversation(title: string): Promise<Conversation> {
+  return request<Conversation>('/conversations', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title }),
+  })
+}
+
+
+// 获取最近更新的会话摘要。
+export function listConversations(): Promise<ConversationSummary[]> {
+  return request<ConversationSummary[]>('/conversations')
+}
+
+
+// 获取一个会话的完整消息和版本信息。
+export function getConversation(conversationId: string): Promise<Conversation> {
+  return request<Conversation>(`/conversations/${conversationId}`)
+}
+
+
+// 统一提交文字或图片消息；图片只用于会话的首次生成。
+export function sendConversationMessage(
+  conversationId: string,
+  text: string,
+  image?: File | null,
+): Promise<Conversation> {
+  const formData = new FormData()
+  if (text) formData.append('text', text)
+  if (image) formData.append('image', image)
+
+  return request<Conversation>(`/conversations/${conversationId}/messages`, {
+    method: 'POST',
+    body: formData,
+  })
+}
+
+
+// 将当前或指定历史版本渲染为可下载文件。
+export function createConversationExport(
+  conversationId: string,
+  outputFormat: OutputFormat,
+  revisionNumber: number,
+): Promise<ConversationExport> {
+  return request<ConversationExport>(`/conversations/${conversationId}/exports`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      output_format: outputFormat,
+      revision_number: revisionNumber,
+    }),
+  })
+}
+
+
+// 将后端返回的资源相对路径转换成完整 URL。
+export function getApiUrl(path: string): string {
+  return `${API_BASE_URL}${path}`
 }

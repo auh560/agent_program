@@ -118,6 +118,18 @@ def add_arrowhead(connector) -> None:
     line.append(tail_end)
 
 
+# 根据起止连接点方向选择肘形连接符段数，保证箭头垂直进入目标顶部。
+def configure_elbow_geometry(
+    connector,
+    source_connection_index: int,
+    target_connection_index: int,
+) -> None:
+    source_is_vertical = source_connection_index in {0, 2}
+    target_is_vertical = target_connection_index in {0, 2}
+    if source_is_vertical != target_is_vertical:
+        connector._element.spPr.prstGeom.set("prst", "bentConnector2")
+
+
 # 把连接线移动到节点下层，避免线条覆盖形状文字。
 def move_connector_behind_nodes(slide, connector) -> None:
     shape_tree = slide.shapes._spTree
@@ -125,13 +137,21 @@ def move_connector_behind_nodes(slide, connector) -> None:
     shape_tree.insert(2, connector._element)
 
 
-# 在路径中选择最长线段的中点放置分支标签。
+# 将分支标签放在路径起始线段旁边，避免文字遮挡连接线。
 def calculate_label_position(points: list[tuple[float, float]]) -> tuple[float, float]:
-    start, end = max(
-        zip(points, points[1:]),
-        key=lambda segment: abs(segment[1][0] - segment[0][0]) + abs(segment[1][1] - segment[0][1]),
-    )
-    return (start[0] + end[0]) / 2, (start[1] + end[1]) / 2
+    for start, end in zip(points, points[1:]):
+        delta_x = end[0] - start[0]
+        delta_y = end[1] - start[1]
+        if abs(delta_x) + abs(delta_y) < 0.01:
+            continue
+
+        midpoint_x = (start[0] + end[0]) / 2
+        midpoint_y = (start[1] + end[1]) / 2
+        if abs(delta_x) >= abs(delta_y):
+            return midpoint_x, midpoint_y - 0.18
+        return midpoint_x + 0.18, midpoint_y
+
+    return points[0]
 
 
 # 将所有连接线写入幻灯片，并确保它们位于节点下层。
@@ -162,30 +182,6 @@ def add_edges(
                 if index == 0 or point != logical_path[index - 1]
             ]
             transformed_path = [(transform.x(x), transform.y(y)) for x, y in logical_path]
-
-            # PowerPoint 不支持带多个途经点的单个绑定连接器，因此按路径拆成线段。
-            for index, (start, end) in enumerate(zip(transformed_path, transformed_path[1:])):
-                connector = slide.shapes.add_connector(
-                    MSO_CONNECTOR.STRAIGHT,
-                    Inches(start[0]),
-                    Inches(start[1]),
-                    Inches(end[0]),
-                    Inches(end[1]),
-                )
-                connector.line.color.rgb = resolve_color(edge.stroke_color, "66736B")
-                connector.line.width = Pt(1.5)
-                if index == 0:
-                    connector.begin_connect(
-                        node_shapes[edge.source],
-                        calculate_connection_index(source, source_anchor),
-                    )
-                if index == len(transformed_path) - 2:
-                    connector.end_connect(
-                        node_shapes[edge.target],
-                        calculate_connection_index(target, target_anchor),
-                    )
-                    add_arrowhead(connector)
-                move_connector_behind_nodes(slide, connector)
         else:
             source_anchor = calculate_anchor(source, *target_center)
             target_anchor = calculate_anchor(target, *source_center)
@@ -194,39 +190,80 @@ def add_edges(
                 (transform.x(target_anchor[0]), transform.y(target_anchor[1])),
             ]
 
-            # 相邻节点使用单个肘形连接器，移动任一节点时整条线会自动跟随。
-            connector = slide.shapes.add_connector(
-                MSO_CONNECTOR.ELBOW,
-                Inches(transformed_path[0][0]),
-                Inches(transformed_path[0][1]),
-                Inches(transformed_path[1][0]),
-                Inches(transformed_path[1][1]),
+        if edge.points:
+            # 带途经点的边使用原生肘形连接符，并由布局路径决定两端连接方向。
+            connector_type = MSO_CONNECTOR.ELBOW
+            requires_snap = False
+        else:
+            # 同行或同列节点使用直线连接符，避免肘形连接符产生轻微偏斜。
+            alignment_tolerance = 0.08
+            delta_x = abs(transformed_path[0][0] - transformed_path[-1][0])
+            delta_y = abs(transformed_path[0][1] - transformed_path[-1][1])
+            is_nearly_vertical = delta_x < alignment_tolerance
+            is_nearly_horizontal = delta_y < alignment_tolerance
+            is_aligned = is_nearly_vertical or is_nearly_horizontal
+            requires_snap = (
+                (is_nearly_vertical and delta_x >= 0.001)
+                or (is_nearly_horizontal and delta_y >= 0.001)
             )
-            connector.line.color.rgb = resolve_color(edge.stroke_color, "66736B")
-            connector.line.width = Pt(1.5)
-            connector.begin_connect(
-                node_shapes[edge.source],
-                calculate_connection_index(source, source_anchor),
-            )
-            connector.end_connect(
-                node_shapes[edge.target],
-                calculate_connection_index(target, target_anchor),
-            )
-            add_arrowhead(connector)
-            move_connector_behind_nodes(slide, connector)
+
+            # 图片识别坐标允许少量误差；接近同一行或同一列时吸附成严格直线。
+            if is_nearly_vertical:
+                snapped_x = (transformed_path[0][0] + transformed_path[-1][0]) / 2
+                transformed_path = [
+                    (snapped_x, transformed_path[0][1]),
+                    (snapped_x, transformed_path[-1][1]),
+                ]
+            elif is_nearly_horizontal:
+                snapped_y = (transformed_path[0][1] + transformed_path[-1][1]) / 2
+                transformed_path = [
+                    (transformed_path[0][0], snapped_y),
+                    (transformed_path[-1][0], snapped_y),
+                ]
+
+            connector_type = MSO_CONNECTOR.STRAIGHT if is_aligned else MSO_CONNECTOR.ELBOW
+
+        connector = slide.shapes.add_connector(
+            connector_type,
+            Inches(transformed_path[0][0]),
+            Inches(transformed_path[0][1]),
+            Inches(transformed_path[-1][0]),
+            Inches(transformed_path[-1][1]),
+        )
+        connector.line.color.rgb = resolve_color(edge.stroke_color, "66736B")
+        connector.line.width = Pt(1.5)
+        # 吸附后的直线保持精确水平或垂直；其他连接符绑定到节点连接点。
+        if not requires_snap:
+            source_connection_index = calculate_connection_index(source, source_anchor)
+            target_connection_index = calculate_connection_index(target, target_anchor)
+            connector.begin_connect(node_shapes[edge.source], source_connection_index)
+            connector.end_connect(node_shapes[edge.target], target_connection_index)
+            if connector_type == MSO_CONNECTOR.ELBOW:
+                configure_elbow_geometry(
+                    connector,
+                    source_connection_index,
+                    target_connection_index,
+                )
+        add_arrowhead(connector)
+        move_connector_behind_nodes(slide, connector)
 
         if edge.label:
             label_x, label_y = calculate_label_position(transformed_path)
             text_box = slide.shapes.add_textbox(
-                Inches(label_x - 0.28),
-                Inches(label_y - 0.14),
-                Inches(0.56),
-                Inches(0.28),
+                Inches(label_x - 0.22),
+                Inches(label_y - 0.12),
+                Inches(0.44),
+                Inches(0.24),
             )
-            text_box.fill.solid()
-            text_box.fill.fore_color.rgb = RGBColor(255, 255, 255)
+            text_box.fill.background()
             text_box.line.fill.background()
-            paragraph = text_box.text_frame.paragraphs[0]
+            text_frame = text_box.text_frame
+            text_frame.margin_left = 0
+            text_frame.margin_right = 0
+            text_frame.margin_top = 0
+            text_frame.margin_bottom = 0
+            text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+            paragraph = text_frame.paragraphs[0]
             paragraph.text = edge.label
             paragraph.alignment = PP_ALIGN.CENTER
             paragraph.font.size = Pt(10)

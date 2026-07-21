@@ -1,29 +1,45 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   ArrowDownToLine,
   ArrowUp,
+  Bot,
+  Check,
   Clock3,
+  FileImage,
   FileOutput,
   GitBranch,
-  ImageUp,
+  ImagePlus,
   Menu,
+  MessageSquareText,
   PanelLeftClose,
   Plus,
   RefreshCw,
   Sparkles,
+  UserRound,
   X,
 } from 'lucide-react'
-import { createFlowchart, createFlowchartFromImage, getDownloadUrl, listFlowcharts } from './api'
-import type { Flowchart, OutputFormat } from './types'
+import {
+  createConversation,
+  createConversationExport,
+  getApiUrl,
+  getConversation,
+  listConversations,
+  sendConversationMessage,
+} from './api'
+import type {
+  Conversation,
+  ConversationSummary,
+  FlowchartRevision,
+  OutputFormat,
+} from './types'
 import './App.css'
 
 
-type InputMode = 'text' | 'image'
+type MobileView = 'chat' | 'preview'
 
 
-// 将 ISO 时间转换成适合历史列表展示的本地时间。
-function formatCreatedAt(value: string): string {
+function formatDateTime(value: string): string {
   return new Intl.DateTimeFormat('zh-CN', {
     month: 'numeric',
     day: 'numeric',
@@ -33,31 +49,34 @@ function formatCreatedAt(value: string): string {
 }
 
 
-// 将输出格式转换成面向用户的名称。
-function formatOutputName(value: OutputFormat): string {
-  return value === 'pptx' ? 'PowerPoint' : 'draw.io'
+function buildConversationTitle(text: string, image: File | null): string {
+  const normalizedText = text.trim()
+  if (normalizedText) {
+    return normalizedText.length > 28
+      ? `${normalizedText.slice(0, 28)}…`
+      : normalizedText
+  }
+  return image ? `图片流程图：${image.name}` : '新流程图'
 }
 
 
 function App() {
-  const [description, setDescription] = useState('')
-  const [inputMode, setInputMode] = useState<InputMode>('text')
+  const [conversations, setConversations] = useState<ConversationSummary[]>([])
+  const [conversation, setConversation] = useState<Conversation | null>(null)
+  const [selectedRevision, setSelectedRevision] = useState<number | null>(null)
+  const [messageText, setMessageText] = useState('')
   const [imageFile, setImageFile] = useState<File | null>(null)
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null)
-  const [outputFormat, setOutputFormat] = useState<OutputFormat>('drawio')
-  const [history, setHistory] = useState<Flowchart[]>([])
-  const [selectedFlowchart, setSelectedFlowchart] = useState<Flowchart | null>(null)
-  const [isHistoryLoading, setIsHistoryLoading] = useState(true)
-  const [isGenerating, setIsGenerating] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
+  const [isHistoryLoading, setIsHistoryLoading] = useState(true)
+  const [isConversationLoading, setIsConversationLoading] = useState(false)
+  const [isSending, setIsSending] = useState(false)
+  const [exportingFormat, setExportingFormat] = useState<OutputFormat | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [mobileView, setMobileView] = useState<MobileView>('chat')
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const messagesEndRef = useRef<HTMLDivElement>(null)
 
-  // 页面首次打开时，从 FastAPI 获取已有流程图记录。
-  useEffect(() => {
-    void loadHistory()
-  }, [])
-
-  // 为本地图片创建预览地址，并在图片更换时释放旧地址。
   useEffect(() => {
     if (!imageFile) {
       setImagePreviewUrl(null)
@@ -69,48 +88,56 @@ function App() {
     return () => URL.revokeObjectURL(previewUrl)
   }, [imageFile])
 
-  // 重新读取历史记录，并处理后端暂未启动的情况。
-  async function loadHistory() {
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  }, [conversation?.messages.length, isSending])
+
+  const openConversation = useCallback(async (conversationId: string) => {
+    setIsConversationLoading(true)
+    setError(null)
+    try {
+      const result = await getConversation(conversationId)
+      setConversation(result)
+      setSelectedRevision(result.current_revision)
+      setIsSidebarOpen(false)
+      setMobileView('chat')
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : '无法打开会话')
+    } finally {
+      setIsConversationLoading(false)
+    }
+  }, [])
+
+  const refreshConversations = useCallback(async (selectLatest = false) => {
     setIsHistoryLoading(true)
     try {
-      const items = await listFlowcharts()
-      setHistory(items)
+      const items = await listConversations()
+      setConversations(items)
+      if (selectLatest && items.length > 0) {
+        await openConversation(items[0].conversation_id)
+      }
       setError(null)
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : '无法读取历史记录')
+      setError(requestError instanceof Error ? requestError.message : '无法读取会话记录')
     } finally {
       setIsHistoryLoading(false)
     }
-  }
+  }, [openConversation])
 
-  // 提交用户描述，等待 Workflow Agent 生成可编辑流程图。
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (isGenerating) return
-    if (inputMode === 'text' && !description.trim()) return
-    if (inputMode === 'image' && !imageFile) return
+  useEffect(() => {
+    void refreshConversations(true)
+  }, [refreshConversations])
 
-    setIsGenerating(true)
+  function startNewConversation() {
+    setConversation(null)
+    setSelectedRevision(null)
+    setMessageText('')
+    setImageFile(null)
     setError(null)
-    try {
-      const flowchart = inputMode === 'text'
-        ? await createFlowchart(description.trim(), outputFormat)
-        : await createFlowchartFromImage(imageFile!, outputFormat)
-      setSelectedFlowchart(flowchart)
-      setHistory((current) => [
-        flowchart,
-        ...current.filter((item) => item.flowchart_id !== flowchart.flowchart_id),
-      ])
-      setDescription('')
-      setImageFile(null)
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : '流程图生成失败')
-    } finally {
-      setIsGenerating(false)
-    }
+    setIsSidebarOpen(false)
+    setMobileView('chat')
   }
 
-  // 校验用户选择的图片类型和大小，再进入本地预览状态。
   function handleImageChange(file: File | null) {
     if (!file) return
     if (!['image/png', 'image/jpeg'].includes(file.type)) {
@@ -126,14 +153,69 @@ function App() {
     setError(null)
   }
 
-  // 清空当前结果和输入，开始一次新的生成任务。
-  function startNewFlowchart() {
-    setSelectedFlowchart(null)
-    setDescription('')
-    setImageFile(null)
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (isSending || (!messageText.trim() && !imageFile)) return
+
+    setIsSending(true)
     setError(null)
-    setIsSidebarOpen(false)
+    try {
+      let activeConversation = conversation
+      if (!activeConversation) {
+        activeConversation = await createConversation(
+          buildConversationTitle(messageText, imageFile),
+        )
+        setConversation(activeConversation)
+      }
+
+      const updatedConversation = await sendConversationMessage(
+        activeConversation.conversation_id,
+        messageText.trim(),
+        imageFile,
+      )
+      setConversation(updatedConversation)
+      setSelectedRevision(updatedConversation.current_revision)
+      setMessageText('')
+      setImageFile(null)
+      setMobileView('preview')
+      await refreshConversations()
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : '消息处理失败')
+    } finally {
+      setIsSending(false)
+    }
   }
+
+  async function handleExport(outputFormat: OutputFormat) {
+    if (!conversation || selectedRevision === null || exportingFormat) return
+
+    setExportingFormat(outputFormat)
+    setError(null)
+    try {
+      const result = await createConversationExport(
+        conversation.conversation_id,
+        outputFormat,
+        selectedRevision,
+      )
+      const link = document.createElement('a')
+      link.href = getApiUrl(result.download_url)
+      link.download = ''
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : '文件导出失败')
+    } finally {
+      setExportingFormat(null)
+    }
+  }
+
+  const activeRevision: FlowchartRevision | null = conversation?.revisions.find(
+    (revision) => revision.revision_number === selectedRevision,
+  ) ?? null
+  const previewUrl = activeRevision ? getApiUrl(activeRevision.preview_url) : null
+  const canAttachImage = !conversation?.current_revision
+  const canSubmit = Boolean(messageText.trim() || imageFile) && !isSending
 
   return (
     <div className="app-shell">
@@ -144,56 +226,67 @@ function App() {
           </div>
           <div>
             <strong>Flowchart Agent</strong>
-            <span>可编辑流程图生成器</span>
+            <span>会话式可编辑流程图</span>
           </div>
           <button
             className="icon-button sidebar-close"
             type="button"
-            aria-label="关闭历史记录"
+            aria-label="关闭会话列表"
             onClick={() => setIsSidebarOpen(false)}
           >
             <PanelLeftClose size={18} />
           </button>
         </div>
 
-        <button className="new-flowchart-button" type="button" onClick={startNewFlowchart}>
+        <button
+          className="new-conversation-button"
+          type="button"
+          onClick={startNewConversation}
+        >
           <Plus size={17} />
           新建流程图
         </button>
 
         <div className="history-heading">
-          <span>最近生成</span>
+          <span>最近会话</span>
           <button
             className="icon-button"
             type="button"
-            aria-label="刷新历史记录"
-            title="刷新历史记录"
-            onClick={() => void loadHistory()}
+            title="刷新会话"
+            aria-label="刷新会话"
+            onClick={() => void refreshConversations()}
           >
             <RefreshCw size={15} className={isHistoryLoading ? 'spin' : ''} />
           </button>
         </div>
 
-        <nav className="history-list" aria-label="历史流程图">
-          {isHistoryLoading && history.length === 0 ? (
-            <div className="history-empty">正在读取记录...</div>
-          ) : history.length === 0 ? (
-            <div className="history-empty">还没有生成记录</div>
+        <nav className="history-list" aria-label="流程图会话列表">
+          {isHistoryLoading && conversations.length === 0 ? (
+            <div className="history-empty">正在读取会话...</div>
+          ) : conversations.length === 0 ? (
+            <div className="history-empty">还没有会话记录</div>
           ) : (
-            history.map((item) => (
+            conversations.map((item) => (
               <button
-                className={`history-item ${selectedFlowchart?.flowchart_id === item.flowchart_id ? 'history-item--active' : ''}`}
+                className={`history-item ${
+                  conversation?.conversation_id === item.conversation_id
+                    ? 'history-item--active'
+                    : ''
+                }`}
                 type="button"
-                key={item.flowchart_id}
-                onClick={() => {
-                  setSelectedFlowchart(item)
-                  setIsSidebarOpen(false)
-                }}
+                key={item.conversation_id}
+                onClick={() => void openConversation(item.conversation_id)}
               >
-                <span className="history-item__icon"><GitBranch size={15} /></span>
+                <span className="history-item__icon">
+                  <GitBranch size={15} />
+                </span>
                 <span className="history-item__content">
                   <strong>{item.title}</strong>
-                  <small><Clock3 size={12} />{formatCreatedAt(item.created_at)}</small>
+                  <small>
+                    <Clock3 size={12} />
+                    {formatDateTime(item.updated_at)}
+                    {item.current_revision ? ` · v${item.current_revision}` : ''}
+                  </small>
                 </span>
               </button>
             ))
@@ -202,7 +295,7 @@ function App() {
 
         <div className="sidebar-footer">
           <span className="status-dot" />
-          FastAPI · Workflow Agent
+          FastAPI · React · LLM Workflow
         </div>
       </aside>
 
@@ -210,7 +303,7 @@ function App() {
         <button
           className="sidebar-backdrop"
           type="button"
-          aria-label="关闭历史记录"
+          aria-label="关闭会话列表"
           onClick={() => setIsSidebarOpen(false)}
         />
       )}
@@ -220,154 +313,285 @@ function App() {
           <button
             className="icon-button mobile-menu"
             type="button"
-            aria-label="打开历史记录"
+            aria-label="打开会话列表"
             onClick={() => setIsSidebarOpen(true)}
           >
             <Menu size={19} />
           </button>
-          <div>
-            <strong>{selectedFlowchart?.title ?? '创建流程图'}</strong>
-            <span>{selectedFlowchart ? '已生成可编辑文件' : '文字或图片转 draw.io / PPTX'}</span>
+          <div className="topbar-title">
+            <strong>{conversation?.title ?? '新建流程图'}</strong>
+            <span>
+              {conversation?.current_revision
+                ? `当前版本 v${conversation.current_revision}`
+                : '输入文字或上传清晰流程图图片'}
+            </span>
           </div>
           <span className="workflow-label">
             <Sparkles size={14} />
-            Agent Workflow
+            Controlled Workflow
           </span>
         </header>
 
-        <section className="canvas-area">
-          <div className="content-column">
-            {selectedFlowchart ? (
-              <article className="result-panel">
-                <div className="result-icon"><FileOutput size={26} /></div>
-                <p className="eyebrow">生成完成</p>
-                <h1>{selectedFlowchart.title}</h1>
-                <p className="result-summary">
-                  共 {selectedFlowchart.nodes_count} 个节点、{selectedFlowchart.edges_count} 条连线，
-                  已生成可继续编辑的 {formatOutputName(selectedFlowchart.output_format)} 文件。
-                </p>
-                <a className="download-button" href={getDownloadUrl(selectedFlowchart.download_url)}>
-                  <ArrowDownToLine size={17} />
-                  下载 {formatOutputName(selectedFlowchart.output_format)} 文件
-                </a>
-              </article>
-            ) : (
-              <div className="empty-state">
-                <div className="empty-state__icon"><GitBranch size={30} /></div>
-                <p className="eyebrow">Flowchart Agent</p>
-                <h1>描述或上传流程，生成可编辑流程图</h1>
-                <p>Agent 会识别节点、文字与连线，保留流程结构，并导出 draw.io 或 PPTX 文件。</p>
-                <div className="workflow-steps" aria-label="生成工作流">
-                  <span>理解描述</span><i />
-                  <span>结构化</span><i />
-                  <span>自动布局</span><i />
-                  <span>导出文件</span>
-                </div>
-              </div>
-            )}
+        <div className="mobile-view-toggle" aria-label="移动端视图">
+          <button
+            type="button"
+            className={mobileView === 'chat' ? 'active' : ''}
+            onClick={() => setMobileView('chat')}
+          >
+            <MessageSquareText size={15} />
+            对话
+          </button>
+          <button
+            type="button"
+            className={mobileView === 'preview' ? 'active' : ''}
+            onClick={() => setMobileView('preview')}
+          >
+            <GitBranch size={15} />
+            预览
+          </button>
+        </div>
 
-            {error && (
-              <div className="error-message" role="alert">
-                <span>{error}</span>
-                <button type="button" aria-label="关闭错误提示" onClick={() => setError(null)}>
-                  <X size={15} />
-                </button>
-              </div>
-            )}
+        {error && (
+          <div className="error-banner" role="alert">
+            <span>{error}</span>
+            <button type="button" aria-label="关闭错误提示" onClick={() => setError(null)}>
+              <X size={15} />
+            </button>
           </div>
-        </section>
+        )}
 
-        <div className="composer-wrap">
-          <form className="composer" onSubmit={handleSubmit}>
-            <div className="input-mode-control" aria-label="输入方式">
-              <button
-                className={inputMode === 'text' ? 'input-mode-control__active' : ''}
-                type="button"
-                onClick={() => setInputMode('text')}
-              >
-                文字描述
-              </button>
-              <button
-                className={inputMode === 'image' ? 'input-mode-control__active' : ''}
-                type="button"
-                onClick={() => setInputMode('image')}
-              >
-                图片识别
-              </button>
+        <div className="workbench">
+          <section
+            className={`chat-panel ${mobileView === 'preview' ? 'mobile-hidden' : ''}`}
+            aria-label="流程图对话"
+          >
+            <div className="panel-heading">
+              <div>
+                <strong>对话</strong>
+                <span>描述流程或继续提出修改要求</span>
+              </div>
             </div>
 
-            {inputMode === 'text' ? (
-              <textarea
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                placeholder="描述一个流程，例如：用户提交退款申请，客服审核后..."
-                rows={4}
-                maxLength={4000}
-                aria-label="流程描述"
-              />
-            ) : (
-              <label className={`image-picker ${imagePreviewUrl ? 'image-picker--selected' : ''}`}>
-                <input
-                  key={imageFile ? `${imageFile.name}-${imageFile.lastModified}` : 'empty'}
-                  type="file"
-                  accept="image/png,image/jpeg"
-                  onChange={(event) => handleImageChange(event.target.files?.[0] ?? null)}
+            <div className="messages">
+              {isConversationLoading ? (
+                <div className="panel-loading">
+                  <RefreshCw size={20} className="spin" />
+                  正在加载会话
+                </div>
+              ) : !conversation || conversation.messages.length === 0 ? (
+                <div className="chat-empty">
+                  <div className="chat-empty__icon">
+                    <GitBranch size={26} />
+                  </div>
+                  <strong>从一个流程开始</strong>
+                  <p>输入流程描述，或上传一张清晰流程图。生成后可以继续用自然语言修改。</p>
+                  <div className="prompt-examples">
+                    {[
+                      '生成一个订单库存处理流程',
+                      '生成一个请假审批流程，未通过时退回修改',
+                    ].map((example) => (
+                      <button
+                        key={example}
+                        type="button"
+                        onClick={() => setMessageText(example)}
+                      >
+                        {example}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                conversation.messages.map((message) => (
+                  <article
+                    className={`message message--${message.role}`}
+                    key={message.message_id}
+                  >
+                    <div className="message-avatar" aria-hidden="true">
+                      {message.role === 'assistant'
+                        ? <Bot size={17} />
+                        : <UserRound size={17} />}
+                    </div>
+                    <div className="message-content">
+                      <div className="message-meta">
+                        <strong>{message.role === 'assistant' ? 'Flowchart Agent' : '你'}</strong>
+                        {message.input_type === 'image' && (
+                          <span><FileImage size={12} />图片输入</span>
+                        )}
+                        {message.revision_number && (
+                          <span><Check size={12} />v{message.revision_number}</span>
+                        )}
+                      </div>
+                      <p>{message.content}</p>
+                    </div>
+                  </article>
+                ))
+              )}
+
+              {isSending && (
+                <article className="message message--assistant">
+                  <div className="message-avatar" aria-hidden="true">
+                    <Bot size={17} />
+                  </div>
+                  <div className="message-content">
+                    <div className="message-meta"><strong>Flowchart Agent</strong></div>
+                    <p className="thinking"><i /><i /><i /></p>
+                  </div>
+                </article>
+              )}
+              <div ref={messagesEndRef} />
+            </div>
+
+            <div className="composer-wrap">
+              {imageFile && (
+                <div className="attachment-preview">
+                  {imagePreviewUrl && <img src={imagePreviewUrl} alt="待上传流程图" />}
+                  <div>
+                    <strong>{imageFile.name}</strong>
+                    <span>{Math.ceil(imageFile.size / 1024)} KB</span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="移除图片"
+                    onClick={() => setImageFile(null)}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              )}
+
+              <form className="composer" onSubmit={handleSubmit}>
+                <textarea
+                  value={messageText}
+                  onChange={(event) => setMessageText(event.target.value)}
+                  placeholder={
+                    conversation?.current_revision
+                      ? '继续修改，例如：把“创建订单”改成“创建订单并锁定库存”'
+                      : '描述要生成的流程，或附加一张流程图图片'
+                  }
+                  rows={3}
+                  maxLength={4000}
+                  aria-label="发送给 Flowchart Agent 的消息"
                 />
-                {imagePreviewUrl ? (
-                  <>
-                    <img src={imagePreviewUrl} alt="待识别流程图预览" />
-                    <span>{imageFile?.name}</span>
-                    <small>点击更换图片</small>
-                  </>
-                ) : (
-                  <>
-                    <ImageUp size={24} />
-                    <span>选择一张清晰的流程图图片</span>
-                    <small>PNG / JPG，最大 10 MB</small>
-                  </>
-                )}
-              </label>
-            )}
-            <div className="composer-footer">
-              <div className="format-control" aria-label="输出格式">
+                <div className="composer-footer">
+                  <div>
+                    <input
+                      ref={fileInputRef}
+                      className="visually-hidden"
+                      type="file"
+                      accept="image/png,image/jpeg"
+                      disabled={!canAttachImage}
+                      onChange={(event) => {
+                        handleImageChange(event.target.files?.[0] ?? null)
+                        event.currentTarget.value = ''
+                      }}
+                    />
+                    <button
+                      className="composer-tool"
+                      type="button"
+                      disabled={!canAttachImage}
+                      title={
+                        canAttachImage
+                          ? '添加流程图图片'
+                          : '已有流程图后请使用文字继续修改'
+                      }
+                      aria-label="添加流程图图片"
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <ImagePlus size={18} />
+                    </button>
+                    <span className="character-count">{messageText.length}/4000</span>
+                  </div>
+                  <button
+                    className="submit-button"
+                    type="submit"
+                    disabled={!canSubmit}
+                    aria-label="发送消息"
+                  >
+                    {isSending
+                      ? <RefreshCw size={17} className="spin" />
+                      : <ArrowUp size={17} />}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </section>
+
+          <section
+            className={`preview-panel ${mobileView === 'chat' ? 'mobile-hidden' : ''}`}
+            aria-label="流程图预览"
+          >
+            <div className="panel-heading preview-heading">
+              <div>
+                <strong>流程图预览</strong>
+                <span>
+                  {activeRevision
+                    ? `${activeRevision.nodes_count} 个节点 · ${activeRevision.edges_count} 条连线`
+                    : '生成后可在这里检查结果'}
+                </span>
+              </div>
+
+              <div className="preview-actions">
+                <label className="revision-select">
+                  <span>版本</span>
+                  <select
+                    value={selectedRevision ?? ''}
+                    disabled={!conversation?.revisions.length}
+                    onChange={(event) => setSelectedRevision(Number(event.target.value))}
+                  >
+                    {conversation?.revisions.map((revision) => (
+                      <option
+                        key={revision.revision_number}
+                        value={revision.revision_number}
+                      >
+                        v{revision.revision_number}
+                        {revision.revision_number === conversation.current_revision
+                          ? '（当前）'
+                          : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <button
-                  className={outputFormat === 'drawio' ? 'format-control__active' : ''}
+                  className="export-button"
                   type="button"
-                  aria-pressed={outputFormat === 'drawio'}
-                  onClick={() => setOutputFormat('drawio')}
+                  disabled={!activeRevision || exportingFormat !== null}
+                  onClick={() => void handleExport('drawio')}
                 >
-                  draw.io
+                  {exportingFormat === 'drawio'
+                    ? <RefreshCw size={15} className="spin" />
+                    : <ArrowDownToLine size={15} />}
+                  Draw.io
                 </button>
                 <button
-                  className={outputFormat === 'pptx' ? 'format-control__active' : ''}
+                  className="export-button"
                   type="button"
-                  aria-pressed={outputFormat === 'pptx'}
-                  onClick={() => setOutputFormat('pptx')}
+                  disabled={!activeRevision || exportingFormat !== null}
+                  onClick={() => void handleExport('pptx')}
                 >
+                  {exportingFormat === 'pptx'
+                    ? <RefreshCw size={15} className="spin" />
+                    : <FileOutput size={15} />}
                   PPTX
                 </button>
               </div>
-              <div className="composer-actions">
-                <span>{inputMode === 'text' ? `${description.length}/4000` : imageFile?.name ?? '未选择图片'}</span>
-                <button
-                  className="submit-button"
-                  type="submit"
-                  disabled={
-                    isGenerating
-                    || (inputMode === 'text' ? !description.trim() : !imageFile)
-                  }
-                  aria-label="生成流程图"
-                >
-                  {isGenerating ? <RefreshCw size={18} className="spin" /> : <ArrowUp size={18} />}
-                </button>
-              </div>
             </div>
-          </form>
-          <p className="composer-note">
-            {inputMode === 'image'
-              ? '第一版适合识别清晰、单页、常见形状的流程图图片。'
-              : '生成结果可能需要人工确认，重要流程请检查节点与连线。'}
-          </p>
+
+            <div className="preview-canvas">
+              {previewUrl ? (
+                <img
+                  key={previewUrl}
+                  src={previewUrl}
+                  alt={`${conversation?.title ?? '流程图'} v${selectedRevision ?? ''}`}
+                />
+              ) : (
+                <div className="preview-empty">
+                  <GitBranch size={34} />
+                  <strong>暂无预览</strong>
+                  <span>发送第一条消息后会生成 SVG 预览</span>
+                </div>
+              )}
+            </div>
+          </section>
         </div>
       </main>
     </div>

@@ -48,7 +48,7 @@ def build_error_response(
     )
     return JSONResponse(
         status_code=status_code,
-        content=jsonable_encoder(response.model_dump(exclude_none=True)),
+        content=jsonable_encoder(response.model_dump(exclude_none=True)),#model_dump() 是 Pydantic 模型的方法，用来把模型对象转换成 Python 字典。
     )
 
 

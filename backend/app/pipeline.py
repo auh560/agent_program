@@ -47,13 +47,29 @@ def build_output_path(output_dir: Path, output_format: OutputFormat) -> Path:
     raise UnsupportedOutputFormatError(f"unsupported output format: {output_format}")
 
 
-# 从用户文字生成流程图文件，并返回内部保存状态。
+def render_flowchart_to_path(
+    layouted: LayoutedFlowchart,
+    output_format: OutputFormat,
+    output_path: Path,
+) -> Path:
+    """使用注册渲染器把同一份布局输出到指定文件。"""
+    renderer = RENDERERS.get(output_format)
+    if renderer is None:
+        raise UnsupportedOutputFormatError(
+            f"unsupported output format: {output_format}"
+        )
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    return renderer.render(layouted, output_path)
+
+
+# 将已经完成解析和布局的流程图渲染为文件，并保存相关数据。
 def render_and_save_flowchart(
     spec: FlowchartSpec,
     layouted: LayoutedFlowchart,
     output_format: OutputFormat = OutputFormat.DRAWIO,
 ) -> FlowchartStatus:
-    # 在调用模型前拒绝未注册的格式，避免浪费 API token。
+    # 获取输出格式对应的 Renderer，防止函数被直接调用时传入无效格式。。
     renderer = RENDERERS.get(output_format)
     if renderer is None:
         raise UnsupportedOutputFormatError(f"unsupported output format: {output_format}")
@@ -75,7 +91,7 @@ def render_and_save_flowchart(
     )
 
 
-# 从用户文字生成流程图文件，并返回内部保存状态。
+# 将用户文字解析成流程图，完成自动布局、文件渲染和结果保存。
 def generate_flowchart_from_text(
     text: str,
     output_format: OutputFormat = OutputFormat.DRAWIO,
